@@ -1,6 +1,4 @@
-name: Build VRBox Gorilla
-
-
+name: Build Cuby
 on:
   push:
     branches: [main, master]
@@ -10,17 +8,14 @@ on:
         description: "Also build release APK (needs keystore secrets)"
         type: boolean
         default: false
-
 concurrency:
   group: build-${{ github.ref }}
   cancel-in-progress: true
-
 env:
   GODOT_VERSION: 4.6.3
-
 jobs:
   quest:
-    name: Quest APK (Android)
+    name: Cuby APK (Android)
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -28,7 +23,6 @@ jobs:
         uses: actions/checkout@v4
         with:
           lfs: false
-
       - name: Extract project zip (if the repo contains one)
         run: |
           Z="$(find . -maxdepth 2 -iname "*.zip" -not -path "./.git/*" | head -n 1)"
@@ -38,30 +32,27 @@ jobs:
           else
             echo "No zip found - building from the repo files directly"
           fi
-
       - name: Locate project (find project.godot)
         run: |
           P="$(find . -maxdepth 3 -name project.godot -not -path '*/.godot/*' | head -n 1)"
           if [ -z "$P" ]; then
-            echo "::error::project.godot not found. Upload VRBoxGodot.zip to the repo root (plus .github/workflows/build.yml), or upload the FULL project folder."
+            echo "::error::project.godot not found. Upload the full project folder or ZIP."
             exit 1
           fi
           PROJECT_DIR="$(realpath "$(dirname "$P")")"
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
           echo "Project dir: $PROJECT_DIR"
-
       - name: Verify required files were uploaded
         run: |
           missing=0
           for f in export_presets.cfg icon.svg icon_192.png icon_fg_432.png icon_bg_432.png openxr_action_map.tres relay/server.js relay/package.json; do
-            [ -f "$PROJECT_DIR/$f" ] || { echo "::error::Missing $f - upload the FULL project, do not skip folders (relay/ is required for multiplayer)."; missing=1; }
+            [ -f "$PROJECT_DIR/$f" ] || { echo "::error::Missing $f - upload the FULL project."; missing=1; }
           done
           for d in addons/godotopenxrvendors scenes scripts assets tools .github/workflows; do
             [ -d "$PROJECT_DIR/$d" ] || { echo "::error::Missing folder $d - upload the FULL project."; missing=1; }
           done
           exit $missing
-
-      - name: Cache Gradle + Android NDK (runs after the first one are much faster)
+      - name: Cache Gradle + Android NDK
         uses: actions/cache@v4
         with:
           path: |
@@ -70,36 +61,30 @@ jobs:
             ~/.android/sdk/ndk
             /usr/local/lib/android/sdk/ndk
           key: godot-4.6.3-gradle-ndk29
-
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
           java-version: "17"
           distribution: "temurin"
-
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
-
       - name: Pre-install Android SDK packages
         run: |
           sdkmanager --install "platform-tools" "platforms;android-36" "build-tools;36.1.0" "ndk;29.0.14206865" "cmake;3.22.1"
           adb version
           adb start-server
-
-      - name: Debug keystore (so the debug APK installs on Quest)
+      - name: Debug keystore
         run: |
           mkdir -p ~/.local/share/godot/keystores
           keytool -genkeypair -v -keystore ~/.local/share/godot/keystores/debug.keystore \
             -storepass android -alias androiddebugkey -keypass android \
             -keyalg RSA -keysize 2048 -validity 10000 \
             -dname "CN=Android Debug,O=Android,C=US"
-
-      - name: Write Godot editor settings (SDK + JDK + keystore paths)
+      - name: Write Godot editor settings
         run: |
           mkdir -p ~/.config/godot
           cat > ~/.config/godot/editor_settings-4.6.tres <<EOF
           [gd_resource type="EditorSettings" format=3]
-
           [resource]
           export/android/android_sdk_path = "${ANDROID_HOME:-/usr/local/lib/android/sdk}"
           export/android/java_sdk_path = "${JAVA_HOME}"
@@ -107,49 +92,43 @@ jobs:
           export/android/debug_keystore_user = "androiddebugkey"
           export/android/debug_keystore_pass = "android"
           EOF
-
-      - name: Download Godot ${{ env.GODOT_VERSION }} (Linux editor)
+      - name: Download Godot ${{ env.GODOT_VERSION }}
         run: |
           wget -q https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable/Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip
           unzip -q Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip
           mv Godot_v${GODOT_VERSION}-stable_linux.x86_64 /usr/local/bin/godot
           chmod +x /usr/local/bin/godot
           godot --version
-
       - name: Download export templates
         run: |
           wget -q https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable/Godot_v${GODOT_VERSION}-stable_export_templates.tpz
           mkdir -p ~/.local/share/godot/export_templates
           unzip -q Godot_v${GODOT_VERSION}-stable_export_templates.tpz
           mv templates ~/.local/share/godot/export_templates/${GODOT_VERSION}.stable
-
       - name: Import project assets
         run: |
           set -o pipefail
           godot --headless --path "$PROJECT_DIR" --import 2>&1 | tail -5
-
       - name: Validate scripts and databases
         run: |
           godot --headless --path "$PROJECT_DIR" --script res://tools/validate.gd
           VRBOX_SMOKE=1 godot --headless --path "$PROJECT_DIR" --quit-after 400 2>&1 | tee smoke.log | tail -3
           grep -q "SMOKE OK" smoke.log
           ! grep -q "SCRIPT ERROR" smoke.log
-
-      - name: Install Android build template (manual, hang-free)
+      - name: Install Android build template
         run: |
           mkdir -p "$PROJECT_DIR/android/build" "$PROJECT_DIR/build/quest"
           unzip -qo "$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable/android_source.zip" -d "$PROJECT_DIR/android/build"
           echo "${GODOT_VERSION}.stable" > "$PROJECT_DIR/android/.build_version"
           touch "$PROJECT_DIR/android/build/.gdignore"
-          test -f "$PROJECT_DIR/android/build/gradlew" || { echo "::error::Android build template install failed (gradlew missing)."; exit 1; }
-          test -f "$PROJECT_DIR/android/build/libs/debug/godot-lib.template_debug.aar" || { echo "::error::Android build template install failed (godot-lib aar missing)."; exit 1; }
+          test -f "$PROJECT_DIR/android/build/gradlew" || { echo "::error::Android build template install failed."; exit 1; }
+          test -f "$PROJECT_DIR/android/build/libs/debug/godot-lib.template_debug.aar" || { echo "::error::Android build template install failed."; exit 1; }
           echo "Android build template installed."
-
-      - name: Export Quest APK (debug, installs on any Quest)
+      - name: Export Cuby APK (debug)
         run: |
           LOG="$PROJECT_DIR/quest-export.log"
-          APK="$PROJECT_DIR/build/quest/VRBoxGorilla.apk"
-          echo "== Exporting Quest APK - first run 5-20 min, cached ~1-3 min. Heartbeats below show it is alive. =="
+          APK="$PROJECT_DIR/build/quest/Cuby.apk"
+          echo "== Exporting Cuby APK =="
           ( godot --headless --path "$PROJECT_DIR" --export-debug "Quest" "$APK" ) > "$LOG" 2>&1 &
           PID=$!
           START=$SECONDS
@@ -162,141 +141,118 @@ jobs:
           echo "== Export process finished - last 25 log lines: =="
           tail -n 25 "$LOG"
           if [ ! -f "$APK" ]; then
-            echo "::error::The APK was NOT produced. Scroll up for the Gradle error inside the export log."
+            echo "::error::Cuby APK was NOT produced."
             exit 1
           fi
           SIZE=$(stat -c%s "$APK")
           echo "APK built: $APK ($SIZE bytes)"
           if [ "$SIZE" -lt 10000000 ]; then
-            echo "::error::APK is suspiciously small ($SIZE bytes) - export likely failed."
+            echo "::error::APK is suspiciously small ($SIZE bytes)."
             exit 1
           fi
-
-      - name: Export Quest APK (release, optional)
+      - name: Export Cuby APK (release, optional)
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_release }}
         run: |
           mkdir -p "$PROJECT_DIR/build/quest"
-          godot --headless --path "$PROJECT_DIR" --export-release "Quest" "$PROJECT_DIR/build/quest/VRBoxGorilla-release.apk"
-          test -f "$PROJECT_DIR/build/quest/VRBoxGorilla-release.apk"
-
-      - name: Upload Quest APK
+          godot --headless --path "$PROJECT_DIR" --export-release "Quest" "$PROJECT_DIR/build/quest/Cuby-release.apk"
+          test -f "$PROJECT_DIR/build/quest/Cuby-release.apk"
+      - name: Upload Cuby APK
         uses: actions/upload-artifact@v4
         with:
-          name: VRBoxGorilla-Quest-apk
+          name: Cuby-Quest-apk
           path: ${{ env.PROJECT_DIR }}/build/quest/*.apk
           if-no-files-found: error
-
   pcvr:
-    name: PCVR (Windows + Linux)
+    name: Cuby PCVR (Windows + Linux)
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-
-      - name: Extract project zip (if the repo contains one)
+      - name: Extract project zip
         run: |
           Z="$(find . -maxdepth 2 -iname "*.zip" -not -path "./.git/*" | head -n 1)"
           if [ -n "$Z" ]; then
-            echo "Found project zip: $Z - extracting..."
             unzip -qo "$Z"
-          else
-            echo "No zip found - building from the repo files directly"
           fi
-
-      - name: Locate project (find project.godot)
+      - name: Locate project
         run: |
           P="$(find . -maxdepth 3 -name project.godot -not -path '*/.godot/*' | head -n 1)"
           if [ -z "$P" ]; then
-            echo "::error::project.godot not found. Upload VRBoxGodot.zip to the repo root (plus .github/workflows/build.yml), or upload the FULL project folder."
+            echo "::error::project.godot not found."
             exit 1
           fi
           PROJECT_DIR="$(realpath "$(dirname "$P")")"
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-          echo "Project dir: $PROJECT_DIR"
-
-      - name: Download Godot ${{ env.GODOT_VERSION }} (Linux editor)
+      - name: Download Godot
         run: |
           wget -q https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable/Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip
           unzip -q Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip
           mv Godot_v${GODOT_VERSION}-stable_linux.x86_64 /usr/local/bin/godot
           chmod +x /usr/local/bin/godot
           godot --version
-
       - name: Download export templates
         run: |
           wget -q https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable/Godot_v${GODOT_VERSION}-stable_export_templates.tpz
           mkdir -p ~/.local/share/godot/export_templates
           unzip -q Godot_v${GODOT_VERSION}-stable_export_templates.tpz
           mv templates ~/.local/share/godot/export_templates/${GODOT_VERSION}.stable
-
       - name: Import project assets
         run: |
           set -o pipefail
           godot --headless --path "$PROJECT_DIR" --import 2>&1 | tail -5
-
-      - name: Export PCVR-Windows
+      - name: Export Cuby Windows
         run: |
           mkdir -p "$PROJECT_DIR/build/pcvr"
-          godot --headless --path "$PROJECT_DIR" --export-release "PCVR-Windows" "$PROJECT_DIR/build/pcvr/VRBoxGorilla.exe" > "$PROJECT_DIR/pcvr-win.log" 2>&1 || true
+          godot --headless --path "$PROJECT_DIR" --export-release "PCVR-Windows" "$PROJECT_DIR/build/pcvr/CubyWindows.exe" > "$PROJECT_DIR/pcvr-win.log" 2>&1 || true
           tail -n 8 "$PROJECT_DIR/pcvr-win.log"
-          test -f "$PROJECT_DIR/build/pcvr/VRBoxGorilla.exe"
-
-      - name: Export PCVR-Linux
+          test -f "$PROJECT_DIR/build/pcvr/CubyWindows.exe"
+      - name: Export Cuby Linux
         run: |
           mkdir -p "$PROJECT_DIR/build/pcvr"
-          godot --headless --path "$PROJECT_DIR" --export-release "PCVR-Linux" "$PROJECT_DIR/build/pcvr/VRBoxGorilla.x86_64" > "$PROJECT_DIR/pcvr-linux.log" 2>&1 || true
+          godot --headless --path "$PROJECT_DIR" --export-release "PCVR-Linux" "$PROJECT_DIR/build/pcvr/CubyLinux.x86_64" > "$PROJECT_DIR/pcvr-linux.log" 2>&1 || true
           tail -n 8 "$PROJECT_DIR/pcvr-linux.log"
-          test -f "$PROJECT_DIR/build/pcvr/VRBoxGorilla.x86_64"
-
-      - name: Upload PCVR builds
+          test -f "$PROJECT_DIR/build/pcvr/CubyLinux.x86_64"
+      - name: Upload Cuby PCVR builds
         uses: actions/upload-artifact@v4
         with:
-          name: VRBoxGorilla-PCVR
+          name: Cuby-PCVR
           path: |
-            ${{ env.PROJECT_DIR }}/build/pcvr/VRBoxGorilla.exe
-            ${{ env.PROJECT_DIR }}/build/pcvr/VRBoxGorilla.x86_64
+            ${{ env.PROJECT_DIR }}/build/pcvr/CubyWindows.exe
+            ${{ env.PROJECT_DIR }}/build/pcvr/CubyLinux.x86_64
           if-no-files-found: error
-
   relay:
-    name: Relay server sanity check
+    name: Cuby Relay server sanity check
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-
-      - name: Extract project zip (if the repo contains one)
+      - name: Extract project zip
         run: |
           Z="$(find . -maxdepth 2 -iname "*.zip" -not -path "./.git/*" | head -n 1)"
           if [ -n "$Z" ]; then
-            echo "Found project zip: $Z - extracting..."
             unzip -qo "$Z"
-          else
-            echo "No zip found - building from the repo files directly"
           fi
-
       - name: Locate project + check relay folder
         run: |
           P="$(find . -maxdepth 3 -name project.godot -not -path '*/.godot/*' | head -n 1)"
           if [ -z "$P" ]; then
-            echo "::error::project.godot not found - upload VRBoxGodot.zip to the repo root (plus .github/workflows/build.yml)."
+            echo "::error::project.godot not found."
             exit 1
           fi
           PROJECT_DIR="$(realpath "$(dirname "$P")")"
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
           if [ ! -f "$(dirname "$P")/relay/server.js" ]; then
-            echo "::error::relay/server.js is missing - the uploaded zip is not the full VRBoxGodot.zip (it must contain the relay/ folder). Download the latest VRBoxGodot.zip and upload it unchanged."
+            echo "::error::relay/server.js is missing."
             exit 1
           fi
-
       - name: Install dependencies
         working-directory: ${{ env.PROJECT_DIR }}/relay
         run: npm install
-
       - name: Start relay and probe it
         working-directory: ${{ env.PROJECT_DIR }}/relay
         run: |
           node server.js &
           sleep 2
-          curl -fs http://127.0.0.1:9090/ | grep -q "VRBox Gorilla relay" && echo "Relay OK"
+          curl -fs http://127.0.0.1:9090/ | grep -q "Cuby relay" && echo "Relay OK"
