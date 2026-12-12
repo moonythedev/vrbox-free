@@ -1,0 +1,147 @@
+name: Build VRBox Gorilla
+
+# Builds the Quest APK (OpenXR) + PCVR builds with Godot 4.6.
+# No licenses, no secrets required for a debug APK - push and it builds.
+# Add a RELEASE_KEYSTORE_* secret later if you want a signed release APK.
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+    inputs:
+      build_release:
+        description: "Also build release APK (needs keystore secrets)"
+        type: boolean
+        default: false
+
+env:
+  GODOT_VERSION: 4.6.3
+  RELEASE_APK: false
+
+jobs:
+  quest:
+    name: Quest APK (Android)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          lfs: false
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: "17"
+          distribution: "temurin"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK packages
+        run: |
+          sdkmanager --install "platform-tools" "build-tools;34.0.0" "platforms;android-34" "cmdline-tools;latest"
+          yes | sdkmanager --licenses || true
+
+      - name: Debug keystore (so the debug APK installs on Quest)
+        run: |
+          mkdir -p ~/.android
+          keytool -genkeypair -v -keystore ~/.android/debug.keystore \
+            -storepass android -alias androiddebugkey -keypass android \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=Android Debug,O=Android,C=US"
+
+      - name: Download Godot ${{ env.GODOT_VERSION }} (Linux editor)
+        run: |
+          wget -q https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable/Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip
+          unzip -q Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip
+          mv Godot_v${GODOT_VERSION}-stable_linux.x86_64 /usr/local/bin/godot
+          chmod +x /usr/local/bin/godot
+          godot --version
+
+      - name: Download export templates
+        run: |
+          wget -q https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable/Godot_v${GODOT_VERSION}-stable_export_templates.tpz
+          mkdir -p ~/.local/share/godot/export_templates
+          unzip -q Godot_v${GODOT_VERSION}-stable_export_templates.tpz
+          mv templates ~/.local/share/godot/export_templates/${GODOT_VERSION}.stable
+
+      - name: Import project assets
+        run: godot --headless --import 2>&1 | tail -20 || true
+
+      - name: Validate scripts and databases
+        run: |
+          godot --headless --script res://tools/validate.gd
+          VRBOX_SMOKE=1 godot --headless --quit-after 400 | tee smoke.log
+          grep -q "SMOKE OK" smoke.log
+          ! grep -q "SCRIPT ERROR" smoke.log
+
+      - name: Export Quest APK (debug, installs on any Quest)
+        run: |
+          godot --headless --install-android-build-template || true
+          godot --headless --export-debug "Quest" build/quest/VRBoxGorilla.apk
+
+      - name: Export Quest APK (release, optional)
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_release }}
+        run: godot --headless --export-release "Quest" build/quest/VRBoxGorilla-release.apk
+
+      - name: Upload Quest APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: VRBoxGorilla-Quest-apk
+          path: build/quest/*.apk
+          if-no-files-found: error
+
+  pcvr:
+    name: PCVR (Windows + Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download Godot ${{ env.GODOT_VERSION }} (Linux editor)
+        run: |
+          wget -q https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable/Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip
+          unzip -q Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip
+          mv Godot_v${GODOT_VERSION}-stable_linux.x86_64 /usr/local/bin/godot
+          chmod +x /usr/local/bin/godot
+
+      - name: Download export templates
+        run: |
+          wget -q https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable/Godot_v${GODOT_VERSION}-stable_export_templates.tpz
+          mkdir -p ~/.local/share/godot/export_templates
+          unzip -q Godot_v${GODOT_VERSION}-stable_export_templates.tpz
+          mv templates ~/.local/share/godot/export_templates/${GODOT_VERSION}.stable
+
+      - name: Import project assets
+        run: godot --headless --import 2>&1 | tail -20 || true
+
+      - name: Export PCVR-Windows
+        run: godot --headless --export-release "PCVR-Windows" build/pcvr/VRBoxGorilla.exe
+
+      - name: Export PCVR-Linux
+        run: godot --headless --export-release "PCVR-Linux" build/pcvr/VRBoxGorilla.x86_64
+
+      - name: Upload PCVR builds
+        uses: actions/upload-artifact@v4
+        with:
+          name: VRBoxGorilla-PCVR
+          path: |
+            build/pcvr/VRBoxGorilla.exe
+            build/pcvr/VRBoxGorilla.x86_64
+          if-no-files-found: error
+
+  relay:
+    name: Relay server sanity check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: cd relay && npm install
+
+      - name: Start relay and probe it
+        run: |
+          cd relay && node server.js &
+          sleep 2
+          curl -fs http://127.0.0.1:9090/ | grep -q "VRBox Gorilla relay" && echo "Relay OK"
