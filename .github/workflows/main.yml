@@ -1,28 +1,5 @@
 name: Build VRBox Gorilla
 
-# Builds the Quest APK (OpenXR) + PCVR builds with Godot 4.6.3.
-# No licenses, no secrets required for a debug APK - push and it builds.
-# Add a RELEASE_KEYSTORE_* secret later if you want a signed release APK.
-#
-# EASIEST REPO LAYOUT: upload VRBoxGodot.zip to the repo root (do NOT
-# extract it) + copy .github/workflows/build.yml (it is inside the zip)
-# into the repo at the same path. The workflow extracts any zip it finds,
-# then auto-detects the folder containing project.godot. A repo with the
-# plain project files instead of a zip also works.
-#
-# WHY THIS FILE IS LONG: three Godot 4.6.3 CI traps are handled here.
-# 1. `--install-android-build-template` HANGS FOREVER in headless mode
-#    (it installs nothing and never exits - the export step looks stuck
-#    right after the line "Godot will start in normal mode."). We install
-#    the template manually with unzip instead.
-# 2. Godot needs an editor-settings file pointing at the Android SDK,
-#    JDK and debug keystore, or the export aborts with "A valid Java SDK
-#    path is required in Editor Settings". We write that file ourselves.
-# 3. The exported app can abort (exit 134) AFTER writing the APK because
-#    the Meta OpenXR vendor plugin does not shut down cleanly in headless
-#    mode. We check for the APK file instead of the exit code.
-# Lines about OpenXR failing / "Godot will start in normal mode" are
-# EXPECTED on CI (no headset attached) and are not errors.
 
 on:
   push:
@@ -69,8 +46,9 @@ jobs:
             echo "::error::project.godot not found. Upload VRBoxGodot.zip to the repo root (plus .github/workflows/build.yml), or upload the FULL project folder."
             exit 1
           fi
-          echo "PROJECT_DIR=$(dirname "$P")" >> "$GITHUB_ENV"
-          echo "Project dir: $(dirname "$P")"
+          PROJECT_DIR="$(realpath "$(dirname "$P")")"
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "Project dir: $PROJECT_DIR"
 
       - name: Verify required files were uploaded
         run: |
@@ -99,21 +77,14 @@ jobs:
           java-version: "17"
           distribution: "temurin"
 
-      # NOTE: v3 of this action is broken since Google retired the "tools"
-      # SDK package (sdkmanager exits 1 with "Failed to find package 'tools'").
-      # v4 no longer requests that package and accepts licenses by itself.
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
 
-      # Pre-install the exact packages Godot's Android template needs, WITH
-      # visible progress. Without this, Gradle downloads the ~2 GB NDK
-      # silently and the "Export Quest APK" step looks stuck for 10-20 min
-      # (it is not stuck, the progress is just invisible). Versions per the
-      # Godot 4.x docs: ndk/29.0.14206865, platforms/android-36,
-      # build-tools/36.1.0, cmake/3.22.1.
       - name: Pre-install Android SDK packages
         run: |
-          sdkmanager --install "platform-tools" "platforms;android-36" "build-tools;36.1.0" "ndk;29.0.14206865" "cmake;3.22.1" || true
+          sdkmanager --install "platform-tools" "platforms;android-36" "build-tools;36.1.0" "ndk;29.0.14206865" "cmake;3.22.1"
+          adb version
+          adb start-server
 
       - name: Debug keystore (so the debug APK installs on Quest)
         run: |
@@ -123,9 +94,6 @@ jobs:
             -keyalg RSA -keysize 2048 -validity 10000 \
             -dname "CN=Android Debug,O=Android,C=US"
 
-      # Godot only reads the Android SDK/JDK/keystore paths from its editor
-      # settings file. Without this the export aborts with "A valid Java SDK
-      # path is required in Editor Settings."
       - name: Write Godot editor settings (SDK + JDK + keystore paths)
         run: |
           mkdir -p ~/.config/godot
@@ -167,20 +135,9 @@ jobs:
           grep -q "SMOKE OK" smoke.log
           ! grep -q "SCRIPT ERROR" smoke.log
 
-      # Godot 4.6.3's `--install-android-build-template` hangs forever in
-      # headless mode (verified: it installs nothing and never exits - this
-      # is what made the old "Export Quest APK" step look stuck right after
-      # "Godot will start in normal mode."). So we do exactly what the
-      # editor's installer does, by hand:
-      #   1. unzip the template's android_source.zip into android/build
-      #   2. write android/.build_version with the Godot version
-      #      (Godot refuses to export without it)
-      #   3. drop a .gdignore into android/build so Godot's importer never
-      #      generates .import sidecars inside the gradle project (AAPT2
-      #      fails with "file name must end with .xml or .png" otherwise).
       - name: Install Android build template (manual, hang-free)
         run: |
-          mkdir -p "$PROJECT_DIR/android/build" build/quest
+          mkdir -p "$PROJECT_DIR/android/build" "$PROJECT_DIR/build/quest"
           unzip -qo "$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable/android_source.zip" -d "$PROJECT_DIR/android/build"
           echo "${GODOT_VERSION}.stable" > "$PROJECT_DIR/android/.build_version"
           touch "$PROJECT_DIR/android/build/.gdignore"
@@ -188,17 +145,12 @@ jobs:
           test -f "$PROJECT_DIR/android/build/libs/debug/godot-lib.template_debug.aar" || { echo "::error::Android build template install failed (godot-lib aar missing)."; exit 1; }
           echo "Android build template installed."
 
-      # Gradle output streams into this step's log. The heartbeat line every
-      # 30 s proves the step is alive even while Gradle downloads quietly
-      # (first run: 5-20 min; cached runs: 1-3 min). Godot can abort with
-      # exit code 134 AFTER the APK is fully written (Meta OpenXR plugin
-      # does not shut down cleanly headless), so we check the APK file
-      # instead of the exit code.
       - name: Export Quest APK (debug, installs on any Quest)
         run: |
-          LOG="$PWD/quest-export.log"
+          LOG="$PROJECT_DIR/quest-export.log"
+          APK="$PROJECT_DIR/build/quest/VRBoxGorilla.apk"
           echo "== Exporting Quest APK - first run 5-20 min, cached ~1-3 min. Heartbeats below show it is alive. =="
-          ( godot --headless --path "$PROJECT_DIR" --export-debug "Quest" build/quest/VRBoxGorilla.apk ) > "$LOG" 2>&1 &
+          ( godot --headless --path "$PROJECT_DIR" --export-debug "Quest" "$APK" ) > "$LOG" 2>&1 &
           PID=$!
           START=$SECONDS
           while kill -0 "$PID" 2>/dev/null; do
@@ -209,12 +161,12 @@ jobs:
           wait "$PID" || true
           echo "== Export process finished - last 25 log lines: =="
           tail -n 25 "$LOG"
-          if [ ! -f build/quest/VRBoxGorilla.apk ]; then
+          if [ ! -f "$APK" ]; then
             echo "::error::The APK was NOT produced. Scroll up for the Gradle error inside the export log."
             exit 1
           fi
-          SIZE=$(stat -c%s build/quest/VRBoxGorilla.apk)
-          echo "APK built: build/quest/VRBoxGorilla.apk ($SIZE bytes)"
+          SIZE=$(stat -c%s "$APK")
+          echo "APK built: $APK ($SIZE bytes)"
           if [ "$SIZE" -lt 10000000 ]; then
             echo "::error::APK is suspiciously small ($SIZE bytes) - export likely failed."
             exit 1
@@ -223,14 +175,15 @@ jobs:
       - name: Export Quest APK (release, optional)
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_release }}
         run: |
-          godot --headless --path "$PROJECT_DIR" --export-release "Quest" build/quest/VRBoxGorilla-release.apk || true
-          test -f build/quest/VRBoxGorilla-release.apk
+          mkdir -p "$PROJECT_DIR/build/quest"
+          godot --headless --path "$PROJECT_DIR" --export-release "Quest" "$PROJECT_DIR/build/quest/VRBoxGorilla-release.apk"
+          test -f "$PROJECT_DIR/build/quest/VRBoxGorilla-release.apk"
 
       - name: Upload Quest APK
         uses: actions/upload-artifact@v4
         with:
           name: VRBoxGorilla-Quest-apk
-          path: build/quest/*.apk
+          path: ${{ env.PROJECT_DIR }}/build/quest/*.apk
           if-no-files-found: error
 
   pcvr:
@@ -258,8 +211,9 @@ jobs:
             echo "::error::project.godot not found. Upload VRBoxGodot.zip to the repo root (plus .github/workflows/build.yml), or upload the FULL project folder."
             exit 1
           fi
-          echo "PROJECT_DIR=$(dirname "$P")" >> "$GITHUB_ENV"
-          echo "Project dir: $(dirname "$P")"
+          PROJECT_DIR="$(realpath "$(dirname "$P")")"
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "Project dir: $PROJECT_DIR"
 
       - name: Download Godot ${{ env.GODOT_VERSION }} (Linux editor)
         run: |
@@ -281,30 +235,27 @@ jobs:
           set -o pipefail
           godot --headless --path "$PROJECT_DIR" --import 2>&1 | tail -5
 
-      # Same as the Quest job: check the output file instead of the exit
-      # code, because the Meta OpenXR plugin can abort AFTER the binary is
-      # fully written during headless shutdown.
       - name: Export PCVR-Windows
         run: |
-          mkdir -p build/pcvr
-          godot --headless --path "$PROJECT_DIR" --export-release "PCVR-Windows" build/pcvr/VRBoxGorilla.exe > pcvr-win.log 2>&1 || true
-          tail -n 8 pcvr-win.log
-          test -f build/pcvr/VRBoxGorilla.exe
+          mkdir -p "$PROJECT_DIR/build/pcvr"
+          godot --headless --path "$PROJECT_DIR" --export-release "PCVR-Windows" "$PROJECT_DIR/build/pcvr/VRBoxGorilla.exe" > "$PROJECT_DIR/pcvr-win.log" 2>&1 || true
+          tail -n 8 "$PROJECT_DIR/pcvr-win.log"
+          test -f "$PROJECT_DIR/build/pcvr/VRBoxGorilla.exe"
 
       - name: Export PCVR-Linux
         run: |
-          mkdir -p build/pcvr
-          godot --headless --path "$PROJECT_DIR" --export-release "PCVR-Linux" build/pcvr/VRBoxGorilla.x86_64 > pcvr-linux.log 2>&1 || true
-          tail -n 8 pcvr-linux.log
-          test -f build/pcvr/VRBoxGorilla.x86_64
+          mkdir -p "$PROJECT_DIR/build/pcvr"
+          godot --headless --path "$PROJECT_DIR" --export-release "PCVR-Linux" "$PROJECT_DIR/build/pcvr/VRBoxGorilla.x86_64" > "$PROJECT_DIR/pcvr-linux.log" 2>&1 || true
+          tail -n 8 "$PROJECT_DIR/pcvr-linux.log"
+          test -f "$PROJECT_DIR/build/pcvr/VRBoxGorilla.x86_64"
 
       - name: Upload PCVR builds
         uses: actions/upload-artifact@v4
         with:
           name: VRBoxGorilla-PCVR
           path: |
-            build/pcvr/VRBoxGorilla.exe
-            build/pcvr/VRBoxGorilla.x86_64
+            ${{ env.PROJECT_DIR }}/build/pcvr/VRBoxGorilla.exe
+            ${{ env.PROJECT_DIR }}/build/pcvr/VRBoxGorilla.x86_64
           if-no-files-found: error
 
   relay:
@@ -332,7 +283,8 @@ jobs:
             echo "::error::project.godot not found - upload VRBoxGodot.zip to the repo root (plus .github/workflows/build.yml)."
             exit 1
           fi
-          echo "PROJECT_DIR=$(dirname "$P")" >> "$GITHUB_ENV"
+          PROJECT_DIR="$(realpath "$(dirname "$P")")"
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
           if [ ! -f "$(dirname "$P")/relay/server.js" ]; then
             echo "::error::relay/server.js is missing - the uploaded zip is not the full VRBoxGodot.zip (it must contain the relay/ folder). Download the latest VRBoxGodot.zip and upload it unchanged."
             exit 1
