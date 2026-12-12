@@ -52,6 +52,33 @@ jobs:
             [ -d "$PROJECT_DIR/$d" ] || { echo "::error::Missing folder $d - upload the FULL project."; missing=1; }
           done
           exit $missing
+      - name: Install EOSG and inject EOS secrets
+        env:
+          EOS_PRODUCT_ID: ${{ secrets.EOS_PRODUCT_ID }}
+          EOS_SANDBOX_ID: ${{ secrets.EOS_SANDBOX_ID }}
+          EOS_DEPLOYMENT_ID: ${{ secrets.EOS_DEPLOYMENT_ID }}
+          EOS_CLIENT_ID: ${{ secrets.EOS_CLIENT_ID }}
+          EOS_CLIENT_SECRET: ${{ secrets.EOS_CLIENT_SECRET }}
+        run: |
+          EOSG_URL="$(curl -fsSL https://api.github.com/repos/3ddelano/epic-online-services-godot/releases/latest | grep -o 'https://[^"]*\.zip' | head -n 1)"
+          wget -qO eosg.zip "$EOSG_URL"
+          mkdir -p /tmp/eosg_extract
+          unzip -qo eosg.zip -d /tmp/eosg_extract
+          EOSG_SRC="$(find /tmp/eosg_extract -maxdepth 4 -type d -name "epic-online-services-godot" | head -n 1)"
+          if [ -n "$EOSG_SRC" ]; then
+            mkdir -p "$PROJECT_DIR/addons"
+            cp -r "$EOSG_SRC" "$PROJECT_DIR/addons/"
+          fi
+          rm -rf eosg.zip /tmp/eosg_extract
+          cat > "$PROJECT_DIR/scripts/net/eos_config.gd" <<EOF
+          extends Object
+          class_name EOSConfig
+          const PRODUCT_ID := "${EOS_PRODUCT_ID}"
+          const SANDBOX_ID := "${EOS_SANDBOX_ID}"
+          const DEPLOYMENT_ID := "${EOS_DEPLOYMENT_ID}"
+          const CLIENT_ID := "${EOS_CLIENT_ID}"
+          const CLIENT_SECRET := "${EOS_CLIENT_SECRET}"
+          EOF
       - name: Cache Gradle + Android NDK
         uses: actions/cache@v4
         with:
@@ -76,10 +103,7 @@ jobs:
       - name: Debug keystore
         run: |
           mkdir -p ~/.local/share/godot/keystores
-          keytool -genkeypair -v -keystore ~/.local/share/godot/keystores/debug.keystore \
-            -storepass android -alias androiddebugkey -keypass android \
-            -keyalg RSA -keysize 2048 -validity 10000 \
-            -dname "CN=Android Debug,O=Android,C=US"
+          keytool -genkeypair -v -keystore ~/.local/share/godot/keystores/debug.keystore             -storepass android -alias androiddebugkey -keypass android             -keyalg RSA -keysize 2048 -validity 10000             -dname "CN=Android Debug,O=Android,C=US"
       - name: Write Godot editor settings
         run: |
           mkdir -p ~/.config/godot
@@ -134,7 +158,8 @@ jobs:
           START=$SECONDS
           while kill -0 "$PID" 2>/dev/null; do
             sleep 30
-            LAST="$(tail -n 1 "$LOG" 2>/dev/null | tr -d '\r' | cut -c1-140)"
+            LAST="$(tail -n 1 "$LOG" 2>/dev/null | tr -d '
+' | cut -c1-140)"
             echo "[heartbeat $(( SECONDS - START ))s] ${LAST:-...building...}"
           done
           wait "$PID" || true
@@ -184,6 +209,33 @@ jobs:
           fi
           PROJECT_DIR="$(realpath "$(dirname "$P")")"
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+      - name: Install EOSG and inject EOS secrets
+        env:
+          EOS_PRODUCT_ID: ${{ secrets.EOS_PRODUCT_ID }}
+          EOS_SANDBOX_ID: ${{ secrets.EOS_SANDBOX_ID }}
+          EOS_DEPLOYMENT_ID: ${{ secrets.EOS_DEPLOYMENT_ID }}
+          EOS_CLIENT_ID: ${{ secrets.EOS_CLIENT_ID }}
+          EOS_CLIENT_SECRET: ${{ secrets.EOS_CLIENT_SECRET }}
+        run: |
+          EOSG_URL="$(curl -fsSL https://api.github.com/repos/3ddelano/epic-online-services-godot/releases/latest | grep -o 'https://[^"]*\.zip' | head -n 1)"
+          wget -qO eosg.zip "$EOSG_URL"
+          mkdir -p /tmp/eosg_extract
+          unzip -qo eosg.zip -d /tmp/eosg_extract
+          EOSG_SRC="$(find /tmp/eosg_extract -maxdepth 4 -type d -name "epic-online-services-godot" | head -n 1)"
+          if [ -n "$EOSG_SRC" ]; then
+            mkdir -p "$PROJECT_DIR/addons"
+            cp -r "$EOSG_SRC" "$PROJECT_DIR/addons/"
+          fi
+          rm -rf eosg.zip /tmp/eosg_extract
+          cat > "$PROJECT_DIR/scripts/net/eos_config.gd" <<EOF
+          extends Object
+          class_name EOSConfig
+          const PRODUCT_ID := "${EOS_PRODUCT_ID}"
+          const SANDBOX_ID := "${EOS_SANDBOX_ID}"
+          const DEPLOYMENT_ID := "${EOS_DEPLOYMENT_ID}"
+          const CLIENT_ID := "${EOS_CLIENT_ID}"
+          const CLIENT_SECRET := "${EOS_CLIENT_SECRET}"
+          EOF
       - name: Download Godot
         run: |
           wget -q https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable/Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip
