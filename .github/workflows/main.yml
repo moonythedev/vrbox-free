@@ -31,6 +31,7 @@ jobs:
   quest:
     name: Quest APK (Android)
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -68,6 +69,16 @@ jobs:
           done
           exit $missing
 
+      - name: Cache Gradle + Android NDK (runs after the first one are much faster)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            ~/.android/sdk/ndk
+            /usr/local/lib/android/sdk/ndk
+          key: godot-4.6.3-gradle-ndk29
+
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
@@ -77,9 +88,18 @@ jobs:
       # NOTE: v3 of this action is broken since Google retired the "tools"
       # SDK package (sdkmanager exits 1 with "Failed to find package 'tools'").
       # v4 no longer requests that package and accepts licenses by itself.
-      # Gradle then auto-installs platform/build-tools/NDK during the build.
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
+
+      # Pre-install the exact packages Godot's Android template needs, WITH
+      # visible progress. Without this, Gradle downloads the ~2 GB NDK
+      # silently and the "Export Quest APK" step looks stuck for 10-20 min
+      # (it is not stuck, the progress is just invisible). Versions per the
+      # Godot 4.x docs: ndk/29.0.14206865, platforms/android-36,
+      # build-tools/36.1.0, cmake/3.22.1.
+      - name: Pre-install Android SDK packages
+        run: |
+          sdkmanager --install "platform-tools" "platforms;android-36" "build-tools;36.1.0" "ndk;29.0.14206865" "cmake;3.22.1" || true
 
       - name: Debug keystore (so the debug APK installs on Quest)
         run: |
@@ -116,6 +136,9 @@ jobs:
           grep -q "SMOKE OK" smoke.log
           ! grep -q "SCRIPT ERROR" smoke.log
 
+      # First run with an empty cache: 15-30 min (Gradle + NDK downloads).
+      # With the cache restored: usually 5-8 min. If the log looks quiet,
+      # Gradle is still downloading - expand the raw log to see progress.
       - name: Export Quest APK (debug, installs on any Quest)
         run: |
           godot --headless --path "$PROJECT_DIR" --install-android-build-template
@@ -135,6 +158,7 @@ jobs:
   pcvr:
     name: PCVR (Windows + Linux)
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -197,6 +221,7 @@ jobs:
   relay:
     name: Relay server sanity check
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout
         uses: actions/checkout@v4
