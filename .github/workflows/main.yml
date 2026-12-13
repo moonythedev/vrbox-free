@@ -54,22 +54,31 @@ jobs:
           exit $missing
       - name: Install EOSG and inject EOS secrets
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           EOS_PRODUCT_ID: ${{ secrets.EOS_PRODUCT_ID }}
           EOS_SANDBOX_ID: ${{ secrets.EOS_SANDBOX_ID }}
           EOS_DEPLOYMENT_ID: ${{ secrets.EOS_DEPLOYMENT_ID }}
           EOS_CLIENT_ID: ${{ secrets.EOS_CLIENT_ID }}
           EOS_CLIENT_SECRET: ${{ secrets.EOS_CLIENT_SECRET }}
         run: |
-          EOSG_URL="$(curl -fsSL https://api.github.com/repos/3ddelano/epic-online-services-godot/releases/latest | grep -o 'https://[^"]*\.zip' | head -n 1)"
-          wget -qO eosg.zip "$EOSG_URL"
-          mkdir -p /tmp/eosg_extract
-          unzip -qo eosg.zip -d /tmp/eosg_extract
-          EOSG_SRC="$(find /tmp/eosg_extract -maxdepth 4 -type d -name "epic-online-services-godot" | head -n 1)"
-          if [ -n "$EOSG_SRC" ]; then
-            mkdir -p "$PROJECT_DIR/addons"
-            cp -r "$EOSG_SRC" "$PROJECT_DIR/addons/"
+          if [ -n "$EOS_PRODUCT_ID" ]; then
+            EOSG_URL="$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" https://api.github.com/repos/3ddelano/epic-online-services-godot/releases/latest 2>/dev/null | grep -o 'https://[^"]*\.zip' | head -n 1 || true)"
+            if [ -z "$EOSG_URL" ] && command -v gh >/dev/null 2>&1; then
+              gh release download --repo 3ddelano/epic-online-services-godot --pattern "*.zip" --output eosg.zip || true
+            elif [ -n "$EOSG_URL" ]; then
+              curl -fsSL -L -o eosg.zip "$EOSG_URL" || true
+            fi
+            if [ -s eosg.zip ]; then
+              mkdir -p /tmp/eosg_extract
+              unzip -qo eosg.zip -d /tmp/eosg_extract || true
+              EOSG_SRC="$(find /tmp/eosg_extract -maxdepth 4 -type d -name "epic-online-services-godot" | head -n 1)"
+              if [ -n "$EOSG_SRC" ]; then
+                mkdir -p "$PROJECT_DIR/addons"
+                cp -r "$EOSG_SRC" "$PROJECT_DIR/addons/"
+              fi
+              rm -rf eosg.zip /tmp/eosg_extract
+            fi
           fi
-          rm -rf eosg.zip /tmp/eosg_extract
           cat > "$PROJECT_DIR/scripts/net/eos_config.gd" <<EOF
           extends Object
           class_name EOSConfig
@@ -103,10 +112,7 @@ jobs:
       - name: Debug keystore
         run: |
           mkdir -p ~/.local/share/godot/keystores
-          keytool -genkeypair -v -keystore ~/.local/share/godot/keystores/debug.keystore \
-            -storepass android -alias androiddebugkey -keypass android \
-            -keyalg RSA -keysize 2048 -validity 10000 \
-            -dname "CN=Android Debug,O=Android,C=US"
+          keytool -genkeypair -v -keystore ~/.local/share/godot/keystores/debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
       - name: Write Godot editor settings
         run: |
           mkdir -p ~/.config/godot
@@ -141,7 +147,7 @@ jobs:
           godot --headless --path "$PROJECT_DIR" --script res://tools/validate.gd
           VRBOX_SMOKE=1 godot --headless --path "$PROJECT_DIR" --quit-after 400 2>&1 | tee smoke.log | tail -3
           grep -q "SMOKE OK" smoke.log
-          ! grep -q "SCRIPT ERROR" smoke.log
+          if grep -q "SCRIPT ERROR" smoke.log; then grep -A 4 "SCRIPT ERROR" smoke.log; exit 1; fi
       - name: Install Android build template
         run: |
           mkdir -p "$PROJECT_DIR/android/build" "$PROJECT_DIR/build/quest"
@@ -213,22 +219,31 @@ jobs:
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
       - name: Install EOSG and inject EOS secrets
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           EOS_PRODUCT_ID: ${{ secrets.EOS_PRODUCT_ID }}
           EOS_SANDBOX_ID: ${{ secrets.EOS_SANDBOX_ID }}
           EOS_DEPLOYMENT_ID: ${{ secrets.EOS_DEPLOYMENT_ID }}
           EOS_CLIENT_ID: ${{ secrets.EOS_CLIENT_ID }}
           EOS_CLIENT_SECRET: ${{ secrets.EOS_CLIENT_SECRET }}
         run: |
-          EOSG_URL="$(curl -fsSL https://api.github.com/repos/3ddelano/epic-online-services-godot/releases/latest | grep -o 'https://[^"]*\.zip' | head -n 1)"
-          wget -qO eosg.zip "$EOSG_URL"
-          mkdir -p /tmp/eosg_extract
-          unzip -qo eosg.zip -d /tmp/eosg_extract
-          EOSG_SRC="$(find /tmp/eosg_extract -maxdepth 4 -type d -name "epic-online-services-godot" | head -n 1)"
-          if [ -n "$EOSG_SRC" ]; then
-            mkdir -p "$PROJECT_DIR/addons"
-            cp -r "$EOSG_SRC" "$PROJECT_DIR/addons/"
+          if [ -n "$EOS_PRODUCT_ID" ]; then
+            EOSG_URL="$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" https://api.github.com/repos/3ddelano/epic-online-services-godot/releases/latest 2>/dev/null | grep -o 'https://[^"]*\.zip' | head -n 1 || true)"
+            if [ -z "$EOSG_URL" ] && command -v gh >/dev/null 2>&1; then
+              gh release download --repo 3ddelano/epic-online-services-godot --pattern "*.zip" --output eosg.zip || true
+            elif [ -n "$EOSG_URL" ]; then
+              curl -fsSL -L -o eosg.zip "$EOSG_URL" || true
+            fi
+            if [ -s eosg.zip ]; then
+              mkdir -p /tmp/eosg_extract
+              unzip -qo eosg.zip -d /tmp/eosg_extract || true
+              EOSG_SRC="$(find /tmp/eosg_extract -maxdepth 4 -type d -name "epic-online-services-godot" | head -n 1)"
+              if [ -n "$EOSG_SRC" ]; then
+                mkdir -p "$PROJECT_DIR/addons"
+                cp -r "$EOSG_SRC" "$PROJECT_DIR/addons/"
+              fi
+              rm -rf eosg.zip /tmp/eosg_extract
+            fi
           fi
-          rm -rf eosg.zip /tmp/eosg_extract
           cat > "$PROJECT_DIR/scripts/net/eos_config.gd" <<EOF
           extends Object
           class_name EOSConfig
